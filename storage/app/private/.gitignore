@@ -1,0 +1,5 @@
+*
+!.gitignore
+!structure_ko.csv
+!structure_ok_data_erronees.csv
+!structure_ok_data_ok.csv
