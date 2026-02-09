@@ -2,21 +2,56 @@
 
 namespace App\Imports;
 
+use App\Models\ImportRun;
 use App\Models\Url;
+use App\Models\User;
+use App\Notifications\ImportFinishedNotification;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Maatwebsite\Excel\Concerns\Importable;
 use Maatwebsite\Excel\Concerns\SkipsErrors;
 use Maatwebsite\Excel\Concerns\SkipsFailures;
 use Maatwebsite\Excel\Concerns\SkipsOnError;
 use Maatwebsite\Excel\Concerns\SkipsOnFailure;
 use Maatwebsite\Excel\Concerns\ToModel;
+use Maatwebsite\Excel\Concerns\WithChunkReading;
+use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Concerns\WithHeadingRow;
 use Maatwebsite\Excel\Concerns\WithValidation;
+use Maatwebsite\Excel\Events\AfterChunk;
+use Maatwebsite\Excel\Events\AfterImport;
+use Maatwebsite\Excel\Validators\Failure;
 
-class UrlsImport implements ToModel, WithValidation, WithHeadingRow, SkipsOnFailure, SkipsOnError
+class UrlsImport implements
+    ToModel,
+    WithChunkReading,
+    WithValidation,
+    WithHeadingRow,
+    WithEvents,
+    SkipsOnFailure,
+    SkipsOnError,
+    ShouldQueue
 {
     use Importable, SkipsFailures, SkipsErrors;
 
-    protected int $successCount = 0;
+    protected int $chunkSuccess = 0;
+    protected int $chunkFailures = 0;
+    protected int $chunkErrors = 0;
+
+    public function __construct(
+        protected User $user,
+        protected ImportRun $run
+    ) {
+    }
+
+    public function onFailure(Failure ...$failures): void
+    {
+        $this->chunkFailures += count($failures);
+    }
+
+    public function onError(\Throwable $e): void
+    {
+        $this->chunkErrors++;
+    }
 
     /**
     * @param array $row
@@ -26,7 +61,7 @@ class UrlsImport implements ToModel, WithValidation, WithHeadingRow, SkipsOnFail
     public function model(array $row): Url
     {
         // Incremented only for successfully validated rows
-        $this->successCount++;
+        $this->chunkSuccess++;
 
         return new Url([
             'url' => (string) $row['url'],
@@ -44,8 +79,28 @@ class UrlsImport implements ToModel, WithValidation, WithHeadingRow, SkipsOnFail
         ];
     }
 
-    public function getSuccessCount(): int
+    public function chunkSize(): int
     {
-        return $this->successCount;
+        return 100;
+    }
+
+    public function registerEvents(): array
+    {
+        return [
+            AfterChunk::class => function () {
+                $this->run->increment('success_count', $this->chunkSuccess);
+                $this->run->increment('failure_count', $this->chunkFailures);
+                $this->run->increment('error_count', $this->chunkErrors);
+            },
+            AfterImport::class => function () {
+                $this->run->refresh();
+
+                $this->user->notify(new ImportFinishedNotification(
+                    success: $this->run->success_count,
+                    failures: $this->run->failure_count,
+                    errors: $this->run->error_count,
+                ));
+            },
+        ];
     }
 }

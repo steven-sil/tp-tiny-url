@@ -3,8 +3,9 @@
 namespace App\Console\Commands;
 
 use App\Imports\UrlsImport;
+use App\Models\ImportRun;
+use App\Models\User;
 use Illuminate\Console\Command;
-use Throwable;
 
 class ImportUrlsFromCSV extends Command
 {
@@ -13,7 +14,9 @@ class ImportUrlsFromCSV extends Command
      *
      * @var string
      */
-    protected $signature = 'import:csv {filename : CSV file to import}';
+    protected $signature = 'import:csv
+                            {filename : CSV file to import}
+                            {--user=1 : User ID to notify when import finishes}';
 
     /**
      * The console command description.
@@ -34,51 +37,25 @@ class ImportUrlsFromCSV extends Command
             return static::FAILURE;
         }
 
-        $this->info("Importing from CSV: $filename");
+        $userId = (int) $this->option('user');
 
-        $import = new UrlsImport;
+        $user = User::find($userId);
 
-        try {
-            $import->import($filename);
-        } catch (Throwable $t) {
-            $this->error('Import failed: ' . $t->getMessage());
+        if (! $user) {
+            $this->error("User not found: $userId");
             return static::FAILURE;
         }
 
-        $failures = $import->failures();
-        $errors = $import->errors();
+        $run = ImportRun::create([
+            'user_id' => $userId,
+        ]);
 
-        // Validation failures
-        if ($failures->isNotEmpty()) {
-            $this->newLine();
-            $this->warn('Validation errors:');
+        $this->info("Queuing import for file: $filename");
 
-            $failures->each(function ($failure) {
-                $this->warn(sprintf(
-                    'Row %d skipped (%s)',
-                    $failure->row(),
-                    implode(', ', $failure->errors())
-                ));
-            });
-        }
+        (new UrlsImport($user, $run))->queue($filename);
 
-        // Runtime errors
-        if ($errors->isNotEmpty()) {
-            $this->newLine();
-            $this->warn('Runtime errors:');
-
-            $errors->each(function ($error) {
-                $this->warn($error->getMessage());
-            });
-        }
-
-        // Summary
-        $this->newLine();
-        $this->info('Import summary');
-        $this->line('----------------');
-        $this->info($import->getSuccessCount() . ' urls imported successfully.');
-        $this->warn($failures->count() . ' rows failed validation.');
-        $this->warn($errors->count() . ' rows failed due to runtime errors.');
+        $this->info('Import has been queued successfully.');
+        $this->info("You will receive a notification email to {$user->email} once the import is complete.");
 
         return static::SUCCESS;
     }
